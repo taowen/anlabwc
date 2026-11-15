@@ -899,6 +899,12 @@ handle_map(struct wl_listener *listener, void *data)
 	}
 
 	view_impl_map(view);
+	/* An embedded Activity can report its orientation before its first buffer.
+	 * Reapply that policy once the initial allocation exists; the earlier
+	 * configure had no geometry to constrain. */
+	if (!view->been_mapped && view->host_orientation) {
+		view_move_resize(view, view->pending);
+	}
 	view->been_mapped = true;
 }
 

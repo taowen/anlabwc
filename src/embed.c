@@ -76,9 +76,26 @@ static void window_policy_focus(struct wl_client *client, struct wl_resource *re
 	view->inhibit_keyboard_focus = !enabled;
 }
 
+static void window_policy_minimized(struct wl_client *client, struct wl_resource *resource,
+		struct wl_resource *surface_resource, uint32_t minimized)
+{
+	pid_t pid;
+	wl_client_get_credentials(client, &pid, NULL, NULL);
+	struct wlr_surface *surface = wlr_surface_from_resource(surface_resource);
+	struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(surface);
+	struct view *view = xdg ? xdg->data : NULL;
+	if (pid != getpid() || wl_resource_get_client(surface_resource) != client ||
+			!view || minimized > 1) {
+		wl_resource_post_error(resource, 0, "Invalid host window minimize request");
+		return;
+	}
+	view_minimize(view, minimized);
+}
+
 static const struct arlinux_window_manager_v1_interface window_policy_impl = {
 	.destroy = window_policy_destroy,
 	.set_keyboard_focus = window_policy_focus,
+	.set_minimized = window_policy_minimized,
 };
 
 static void window_policy_bind(struct wl_client *client, void *data,
@@ -1111,7 +1128,7 @@ anlabwc_run(struct ANativeWindow *window, int width, int height,
 	increase_nofile_limit();
 	server_init();
 	wl_global_create(server.wl_display, &arlinux_window_manager_v1_interface,
-		1, NULL, window_policy_bind);
+		2, NULL, window_policy_bind);
 	server_start();
 	embed_cursor_init();
 
