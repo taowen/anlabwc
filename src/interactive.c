@@ -370,6 +370,7 @@ interactive_cancel(struct view *view)
 	}
 
 	server.grabbed_view = NULL;
+	server.seat.interactive_touch = NULL;
 
 	/*
 	 * It's possible that grabbed_view was set but interactive_begin()

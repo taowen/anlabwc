@@ -1118,7 +1118,11 @@ handle_motion(struct wl_listener *listener, void *data)
 	struct seat *seat = wl_container_of(listener, seat, on_cursor.motion);
 	struct wlr_pointer_motion_event *event = data;
 	idle_manager_notify_activity(seat->wlr_seat);
-	cursor_set_visible(seat, /* visible */ true);
+	/* The Android host draws this cursor. Showing a compositor cursor
+	 * forces a leave/enter and discards the client's pressed state. */
+	if (strcmp(event->pointer->base.name, "anlabwc-android-pointer")) {
+		cursor_set_visible(seat, /* visible */ true);
+	}
 
 	if (seat->cursor_scroll_wheel_emulation) {
 		enum wl_pointer_axis orientation;
@@ -1465,6 +1469,9 @@ cursor_finish_button_release(struct seat *seat, uint32_t button)
 
 	lab_set_remove(&seat->bound_buttons, button);
 
+	if (seat->interactive_touch) {
+		return false;
+	}
 	if (server.input_mode == LAB_INPUT_STATE_MOVE
 			|| server.input_mode == LAB_INPUT_STATE_RESIZE) {
 		if (resize_outlines_enabled(server.grabbed_view)) {

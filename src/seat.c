@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #ifdef __ANDROID__
 #include "anlabwc-embed.h"
+#include "appmenu.h"
 #endif
 #include <assert.h>
 #include <stdbool.h>
@@ -659,6 +660,9 @@ handle_focus_change(struct wl_listener *listener, void *data)
 			tablet_pad_enter_surface(seat, surface);
 		}
 		server.active_view = view;
+#ifdef __ANDROID__
+		anlabwc_appmenu_refresh();
+#endif
 	}
 }
 

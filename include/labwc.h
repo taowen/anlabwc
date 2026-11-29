@@ -27,6 +27,7 @@ struct seat {
 	struct wlr_keyboard_group *keyboard_group;
 
 	struct wl_list touch_points; /* struct touch_point.link */
+	struct touch_point *interactive_touch;
 
 	/*
 	 * Enum of most recent server-side cursor image.  Set by

@@ -18,6 +18,7 @@
 #include "config/rcxml.h"
 #include "decorations.h"
 #include "foreign-toplevel/foreign.h"
+#include "input/touch.h"
 #include "labwc.h"
 #include "menu/menu.h"
 #include "node.h"
@@ -30,6 +31,7 @@
 
 #define LAB_XDG_SHELL_VERSION 6
 #define CONFIGURE_TIMEOUT_MS 100
+#define RESIZE_PREVIEW_CONFIGURE_TIMEOUT_MS 1000
 
 static struct view *xdg_toplevel_view_get_root(struct view *view);
 
@@ -77,6 +79,8 @@ xdg_toplevel_view_get_size_hints(struct view *view)
 	return (struct view_size_hints){
 		.min_width = state->min_width,
 		.min_height = state->min_height,
+		.max_width = state->max_width,
+		.max_height = state->max_height,
 	};
 }
 
@@ -364,6 +368,15 @@ handle_commit(struct wl_listener *listener, void *data)
 }
 
 static int
+configure_timeout_ms(const struct view *view)
+{
+	/* The preview already shows the requested geometry. Allow the client to
+	 * lay out and submit a buffer before replacing that preview. */
+	return view->resize_preview.submitted
+		? RESIZE_PREVIEW_CONFIGURE_TIMEOUT_MS : CONFIGURE_TIMEOUT_MS;
+}
+
+static int
 handle_configure_timeout(void *data)
 {
 	struct view *view = data;
@@ -371,7 +384,7 @@ handle_configure_timeout(void *data)
 	assert(view->pending_configure_timeout);
 
 	wlr_log(WLR_INFO, "client (%s) did not respond to configure request "
-		"in %d ms", view->app_id, CONFIGURE_TIMEOUT_MS);
+		"in %d ms", view->app_id, configure_timeout_ms(view));
 
 	wl_event_source_remove(view->pending_configure_timeout);
 	view->pending_configure_serial = 0;
@@ -443,7 +456,7 @@ set_pending_configure_serial(struct view *view, uint32_t serial)
 				handle_configure_timeout, view);
 	}
 	wl_event_source_timer_update(view->pending_configure_timeout,
-		CONFIGURE_TIMEOUT_MS);
+		configure_timeout_ms(view));
 }
 
 static void
@@ -478,38 +491,36 @@ handle_destroy(struct wl_listener *listener, void *data)
 }
 
 static void
+begin_client_interactive(struct view *view, struct wlr_seat_client *client,
+		uint32_t serial, enum input_mode mode, enum lab_edge edges)
+{
+	struct wlr_seat *seat = server.seat.wlr_seat;
+	if (!view->mapped || !client || client->seat != seat || !serial) {
+		return;
+	}
+	struct wlr_touch_point *point;
+	if (wlr_seat_validate_touch_grab_serial(seat, view->surface, serial, &point)
+			&& point->client == client) {
+		touch_begin_interactive(view, point->touch_id, mode, edges);
+	} else if (wlr_seat_validate_pointer_grab_serial(seat, view->surface, serial)) {
+		interactive_begin(view, mode, edges);
+	}
+}
+
+static void
 handle_request_move(struct wl_listener *listener, void *data)
 {
-	/*
-	 * This event is raised when a client would like to begin an interactive
-	 * move, typically because the user clicked on their client-side
-	 * decorations. Note that a more sophisticated compositor should check
-	 * the provided serial against a list of button press serials sent to
-	 * this client, to prevent the client from requesting this whenever they
-	 * want.
-	 *
-	 * Note: interactive_begin() checks that view == server.grabbed_view.
-	 */
 	struct view *view = wl_container_of(listener, view, request_move);
-	interactive_begin(view, LAB_INPUT_STATE_MOVE, LAB_EDGE_NONE);
+	const struct wlr_xdg_toplevel_move_event *event = data;
+	begin_client_interactive(view, event->seat, event->serial, LAB_INPUT_STATE_MOVE, LAB_EDGE_NONE);
 }
 
 static void
 handle_request_resize(struct wl_listener *listener, void *data)
 {
-	/*
-	 * This event is raised when a client would like to begin an interactive
-	 * resize, typically because the user clicked on their client-side
-	 * decorations. Note that a more sophisticated compositor should check
-	 * the provided serial against a list of button press serials sent to
-	 * this client, to prevent the client from requesting this whenever they
-	 * want.
-	 *
-	 * Note: interactive_begin() checks that view == server.grabbed_view.
-	 */
-	struct wlr_xdg_toplevel_resize_event *event = data;
 	struct view *view = wl_container_of(listener, view, request_resize);
-	interactive_begin(view, LAB_INPUT_STATE_RESIZE, event->edges);
+	const struct wlr_xdg_toplevel_resize_event *event = data;
+	begin_client_interactive(view, event->seat, event->serial, LAB_INPUT_STATE_RESIZE, event->edges);
 }
 
 static void

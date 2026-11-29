@@ -24,6 +24,7 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include "arlinux-window-v1-protocol.h"
+#include "appmenu.h"
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_keyboard_group.h>
 #include <wlr/util/log.h>
@@ -92,10 +93,22 @@ static void window_policy_minimized(struct wl_client *client, struct wl_resource
 	view_minimize(view, minimized);
 }
 
+static void window_policy_watch_appmenu(struct wl_client *client, struct wl_resource *resource)
+{
+	pid_t pid;
+	wl_client_get_credentials(client, &pid, NULL, NULL);
+	if (pid != getpid()) {
+		wl_resource_post_error(resource, 0, "Only the embedding host may observe application menus");
+		return;
+	}
+	anlabwc_appmenu_watch(resource);
+}
+
 static const struct arlinux_window_manager_v1_interface window_policy_impl = {
 	.destroy = window_policy_destroy,
 	.set_keyboard_focus = window_policy_focus,
 	.set_minimized = window_policy_minimized,
+	.watch_appmenu = window_policy_watch_appmenu,
 };
 
 static void window_policy_bind(struct wl_client *client, void *data,
@@ -105,7 +118,7 @@ static void window_policy_bind(struct wl_client *client, void *data,
 	struct wl_resource *resource = wl_resource_create(client,
 		&arlinux_window_manager_v1_interface, version, id);
 	if (!resource) { wl_client_post_no_memory(client); return; }
-	wl_resource_set_implementation(resource, &window_policy_impl, NULL, NULL);
+	wl_resource_set_implementation(resource, &window_policy_impl, NULL, anlabwc_appmenu_unwatch);
 }
 
 static char decoration_config[PATH_MAX];
@@ -216,15 +229,24 @@ static void desktop_request_release(struct desktop_request *request)
 	free(request);
 }
 
+static bool can_toggle_maximize(struct view *view)
+{
+	if (view->maximized || view->fullscreen) return true;
+	struct view_size_hints hints = view_get_size_hints(view);
+	return hints.min_width == 0 || hints.min_height == 0
+		|| hints.max_width != hints.min_width || hints.max_height != hints.min_height;
+}
+
 static void desktop_request_dispatch(struct desktop_request *request)
 {
 	if (atomic_load(&request->cancelled)) return;
 	request->result = -ENOENT;
 	if (request->action == 0) {
+		enum { WINDOW_FIELDS = 8 };
 		int count = 0;
 		struct view *view;
 		wl_list_for_each(view, &server.views, link)
-			if (view->mapped || view->minimized) count += 7;
+			if (view->mapped || view->minimized) count += WINDOW_FIELDS;
 		request->values = calloc(count ? count : 1, sizeof(char *));
 		if (!request->values) { request->result = -ENOMEM; return; }
 		wl_list_for_each(view, &server.views, link) {
@@ -232,10 +254,11 @@ static void desktop_request_dispatch(struct desktop_request *request)
 			char id[32], pid[32];
 			snprintf(id, sizeof(id), "%llx", (unsigned long long)view->creation_id + 1);
 			snprintf(pid, sizeof(pid), "%d", view->impl->get_pid ? view->impl->get_pid(view) : 0);
-			const char *fields[] = {id, pid, view->title, view->app_id,
+			const char *fields[WINDOW_FIELDS] = {id, pid, view->title, view->app_id,
 				view == server.active_view ? "1" : "0",
-				view->maximized ? "1" : "0", view->fullscreen ? "1" : "0"};
-			for (int i = 0; i < 7; i++) {
+				view->maximized ? "1" : "0", view->fullscreen ? "1" : "0",
+				can_toggle_maximize(view) ? "1" : "0"};
+			for (int i = 0; i < WINDOW_FIELDS; i++) {
 				char *value = strdup(fields[i]);
 				if (!value) { request->result = -ENOMEM; return; }
 				request->values[request->count++] = value;
@@ -247,6 +270,10 @@ static void desktop_request_dispatch(struct desktop_request *request)
 	struct view *view;
 	wl_list_for_each(view, &server.views, link) {
 		if (view->creation_id + 1 != request->id || (!view->mapped && !view->minimized)) continue;
+		if ((request->action == 3 || request->action == 4) && !can_toggle_maximize(view)) {
+			request->result = -EOPNOTSUPP;
+			return;
+		}
 		switch (request->action) {
 		case 1: desktop_request_activation(view, true); break;
 		case 2: view_close(view); break;
@@ -1127,8 +1154,9 @@ anlabwc_run(struct ANativeWindow *window, int width, int height,
 
 	increase_nofile_limit();
 	server_init();
+	anlabwc_appmenu_init(server.wl_display);
 	wl_global_create(server.wl_display, &arlinux_window_manager_v1_interface,
-		2, NULL, window_policy_bind);
+		3, NULL, window_policy_bind);
 	server_start();
 	embed_cursor_init();
 

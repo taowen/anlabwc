@@ -24,9 +24,38 @@ struct touch_point {
 	int32_t touch_id;
 	uint32_t x_offset;
 	uint32_t y_offset;
+	double press_x, press_y;
 	struct wlr_surface *surface;
 	struct wl_list link; /* seat.touch_points */
 };
+
+void
+touch_begin_interactive(struct view *view, int32_t id,
+		enum input_mode mode, enum lab_edge edges)
+{
+	struct seat *seat = &server.seat;
+	if (server.input_mode != LAB_INPUT_STATE_PASSTHROUGH
+			|| server.grabbed_view || seat->wlr_seat->pointer_state.button_count) {
+		return;
+	}
+	struct touch_point *point;
+	wl_list_for_each(point, &seat->touch_points, link) {
+		if (point->touch_id != id) {
+			continue;
+		}
+		const struct cursor_context context = { .view = view };
+		interactive_set_grab_context(&context);
+		server.grab_x = point->press_x;
+		server.grab_y = point->press_y;
+		interactive_begin(view, mode, edges);
+		if (server.input_mode == mode) {
+			seat->interactive_touch = point;
+		} else {
+			interactive_cancel(view);
+		}
+		return;
+	}
+}
 
 static struct wlr_surface *
 touch_get_coords(struct seat *seat, struct wlr_touch *touch, double x, double y,
@@ -92,7 +121,10 @@ handle_touch_motion(struct wl_listener *listener, void *data)
 	struct touch_point *touch_point;
 	wl_list_for_each(touch_point, &seat->touch_points, link) {
 		if (touch_point->touch_id == event->touch_id) {
-			if (touch_point->surface) {
+			if (seat->interactive_touch == touch_point) {
+				cursor_emulate_move_absolute(seat, &event->touch->base,
+					event->x, event->y, event->time_msec);
+			} else if (touch_point->surface) {
 				/* Convert coordinates: first [0, 1] => layout */
 				double lx, ly;
 				wlr_cursor_absolute_to_layout_coords(seat->cursor,
@@ -135,6 +167,10 @@ handle_touch_down(struct wl_listener *listener, void *data)
 
 	idle_manager_notify_activity(seat->wlr_seat);
 
+	if (seat->interactive_touch) {
+		return;
+	}
+
 	/* Compute layout => surface offset and save for this touch point */
 	struct touch_point *touch_point = znew(*touch_point);
 	double x_offset = 0.0, y_offset = 0.0;
@@ -159,6 +195,8 @@ handle_touch_down(struct wl_listener *listener, void *data)
 		double lx, ly;
 		wlr_cursor_absolute_to_layout_coords(seat->cursor,
 			&event->touch->base, event->x, event->y, &lx, &ly);
+		touch_point->press_x = lx;
+		touch_point->press_y = ly;
 
 		/* Apply offsets to get surface coords before reporting event */
 		double sx = lx - x_offset;
@@ -208,6 +246,13 @@ end_touch_point(struct seat *seat, int32_t id, uint32_t time_msec, bool cancelle
 				}
 			} else {
 				wlr_seat_touch_notify_up(seat->wlr_seat, time_msec, id);
+			}
+			if (seat->interactive_touch == point) {
+				if (cancelled) {
+					interactive_cancel(server.grabbed_view);
+				} else {
+					interactive_finish(server.grabbed_view);
+				}
 			}
 		} else {
 			if (cancelled) {

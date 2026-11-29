@@ -103,6 +103,8 @@ struct mappable {
 struct view_size_hints {
 	int min_width;
 	int min_height;
+	int max_width;
+	int max_height;
 	int width_inc;
 	int height_inc;
 	int base_width;
